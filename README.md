@@ -321,6 +321,9 @@ The card reads the `timer_state_code` sensor (numeric) for logic and the `timer_
 
 ## Changelog
 
+**3.2.0**
+- New: the browser or Android Back button closes the compact card's dialog instead of leaving the page behind it. A more-info dialog opened on top closes first.
+
 **3.1.0**
 - New: tap a reading (target temperature, food probe, timer, the compact card's temperature and progress) to open its entity's more-info dialog with the history graph. Readings respond to Enter and Space from the keyboard and look the same until hovered.
 - The **Oven** tile's more-info no longer closes the compact card's dialog; only the History page does.

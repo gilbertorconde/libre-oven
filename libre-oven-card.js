@@ -12,7 +12,7 @@
 // =============================================================================
 
 const CARD_TAG = 'libre-oven-card';
-const CARD_VERSION = '3.1.0';
+const CARD_VERSION = '3.2.0';
 
 const STATE_LABELS = { 0: 'Idle', 1: 'Waiting', 2: 'Preheating', 3: 'Ready', 4: 'Cooking' };
 const STATE_KEYS = { 0: 'idle', 1: 'wait', 2: 'pre', 3: 'ready', 4: 'cook' };
@@ -91,6 +91,60 @@ const ENTITY_TEMPLATES = {
 };
 
 // ── Card class ───────────────────────────────────────────────────────────────
+// Back button for modals, the way Home Assistant does it for its own dialogs:
+// opening one adds a history entry and going back closes it. The entry's state
+// lists the modals open at that point, so a more-info dialog closing on top of
+// one leaves it open. window.__cardModals is shared with my other cards.
+const OPEN_MODALS = (window.__cardModals ??= new Set());
+const modalsIn = (state) => (Array.isArray(state?.cardModals) ? state.cardModals : []);
+let historySettled = Promise.resolve();   // resolves once a close()'s history.back() has landed
+
+function pushModal(onBack) {
+  const id = Math.random().toString(36).slice(2);
+  let open = true;
+  const release = () => {
+    open = false;
+    OPEN_MODALS.delete(id);
+    window.removeEventListener('popstate', onPop);
+  };
+  const onPop = (ev) => {
+    if (modalsIn(ev.state).includes(id)) return;
+    release();
+    onBack();
+  };
+  historySettled.then(() => {
+    if (!open) return;
+    const { dialog, opensDialog, ...state } = window.history.state || {};
+    OPEN_MODALS.add(id);
+    window.history.pushState({ ...state, cardModals: [...modalsIn(state), id] }, '');
+    window.addEventListener('popstate', onPop);
+  });
+  return {
+    close() {
+      if (!open) return;
+      release();
+      if (modalsIn(window.history.state).at(-1) !== id) return;
+      historySettled = new Promise((resolve) => {
+        window.addEventListener('popstate', () => setTimeout(resolve), { once: true });
+        setTimeout(resolve, 500);
+        window.history.back();
+      });
+    },
+  };
+}
+
+// An entry whose modal is gone (page reload, forward button, page left with
+// the modal open) would make one Back press do nothing: step over it.
+function skipStaleModalEntry() {
+  const id = modalsIn(window.history.state).at(-1);
+  if (!id || OPEN_MODALS.has(id)) return;
+  const { cardModals, ...state } = window.history.state;
+  window.history.replaceState(state, '');
+  window.history.back();
+}
+window.addEventListener('popstate', skipStaleModalEntry);
+skipStaleModalEntry();
+
 class LibreOvenCard extends HTMLElement {
   constructor() {
     super();
@@ -1202,12 +1256,13 @@ ha-icon { --mdc-icon-size: 16px; display: inline-flex; }
     document.body.appendChild(wrap);
     card.hass = this._hass;
     document.addEventListener('keydown', this._onKey);
-    this._dlg = { wrap, card };
+    this._dlg = { wrap, card, modal: pushModal(() => this._closeDialog()) };
   }
 
   _closeDialog() {
     if (!this._dlg) return;
     this._dlg.wrap.remove();
+    this._dlg.modal.close();
     document.removeEventListener('keydown', this._onKey);
     this._dlg = null;
   }
@@ -1407,6 +1462,7 @@ ha-icon { --mdc-icon-size: 16px; display: inline-flex; }
     }
     // The History page sits under the compact card's dialog, so that closes first.
     if (this._host) this._host._closeDialog();
+    await historySettled;
     const from = new Date(start.getTime() - 60 * 1000);  // 1 min of baseline
     const url = `/history?entity_id=${encodeURIComponent(ent.oven_temperature)}`
       + `&start_date=${encodeURIComponent(from.toISOString())}`
