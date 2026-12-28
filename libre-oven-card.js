@@ -145,6 +145,47 @@ function skipStaleModalEntry() {
 window.addEventListener('popstate', skipStaleModalEntry);
 skipStaleModalEntry();
 
+// One gesture on a sideways slider that sits in a scrolling page. A finger only
+// takes hold once it has moved sideways; a vertical swipe scrolls (the slider
+// needs `touch-action: pan-y`) and changes nothing. A tap still sets the value,
+// on `click`, which browsers don't send when the touch just stopped a scroll.
+// A mouse takes hold at once. `end(false)` means the browser took the gesture.
+const SLOP = 8;   // px before a finger's direction counts
+function slideGesture(ev, el, { begin, apply, end }) {
+  const id = ev.pointerId, x0 = ev.clientX, y0 = ev.clientY;
+  let active = false;
+  const take = (e) => { active = true; el.setPointerCapture(id); begin(); apply(e); };
+  const done = () => {
+    el.removeEventListener('pointermove', move);
+    el.removeEventListener('pointerup', up);
+    el.removeEventListener('pointercancel', cancel);
+  };
+  const move = (e) => {
+    if (e.pointerId !== id) return;
+    if (active) { apply(e); return; }
+    const dx = Math.abs(e.clientX - x0), dy = Math.abs(e.clientY - y0);
+    if (Math.max(dx, dy) < SLOP) return;
+    if (dx > dy) take(e); else done();
+  };
+  const up = (e) => {
+    if (e.pointerId !== id) return;
+    done();
+    if (active) { end(true); return; }
+    const tap = (c) => { begin(); apply(c); end(true); };
+    el.addEventListener('click', tap, { once: true });
+    setTimeout(() => el.removeEventListener('click', tap), 400);
+  };
+  const cancel = (e) => {
+    if (e.pointerId !== id) return;
+    done();
+    if (active) end(false);
+  };
+  el.addEventListener('pointermove', move);
+  el.addEventListener('pointerup', up);
+  el.addEventListener('pointercancel', cancel);
+  if (ev.pointerType === 'mouse') { ev.preventDefault(); take(ev); }
+}
+
 class LibreOvenCard extends HTMLElement {
   constructor() {
     super();
@@ -856,7 +897,7 @@ ha-icon { --mdc-icon-size: 16px; display: inline-flex; }
 .chips .chipbtn { height: 38px; padding: 0 13px; font-size: 12.5px; }
 .chips input[type=time] { height: 38px; border-radius: 12px; border: 1px solid rgba(255,179,71,.42); background: rgba(0,0,0,.28); color: var(--text); font: inherit; font-size: 13px; padding: 0 10px; color-scheme: dark; }
 
-.tslider { position: relative; flex: 1; height: 44px; border-radius: 16px; background: rgba(0,0,0,.28); overflow: hidden; touch-action: none; cursor: ew-resize; min-width: 0; }
+.tslider { position: relative; flex: 1; height: 44px; border-radius: 16px; background: rgba(0,0,0,.28); overflow: hidden; touch-action: pan-y; cursor: ew-resize; min-width: 0; }
 .tslider .fill { position: absolute; inset: 0 auto 0 0; background: linear-gradient(90deg, rgba(255,179,71,.22), rgba(255,122,69,.55)); border-right: 3px solid #fff; }
 .tslider .min { position: absolute; left: 12px; top: 50%; transform: translateY(-50%); font-size: 11px; color: var(--text3); font-weight: 600; }
 .tslider .val { position: absolute; top: 50%; transform: translateY(-50%); font-size: 15px; font-weight: 600; white-space: nowrap; pointer-events: none; }
@@ -1271,10 +1312,6 @@ ha-icon { --mdc-icon-size: 16px; display: inline-flex; }
   _onPointerDown(ev) {
     const el = ev.composedPath().find((n) => n instanceof Element && n.dataset?.slider === 'temp');
     if (!el || (ev.pointerType === 'mouse' && ev.button !== 0) || this._readState().offline) return;
-    ev.preventDefault();
-    el.setPointerCapture(ev.pointerId);
-    el.classList.add('dragging');
-    this._dragging = true;
     const min = Number(el.dataset.min), max = Number(el.dataset.max);
     const apply = (e2) => {
       const r = el.getBoundingClientRect();
@@ -1287,22 +1324,19 @@ ha-icon { --mdc-icon-size: 16px; display: inline-flex; }
       v.style.left = `max(48px, calc(${f.toFixed(1)}% - 58px))`;
       v.textContent = `${t}°`;
     };
-    apply(ev);
-    const move = (e2) => apply(e2);
-    const up = () => {
-      el.removeEventListener('pointermove', move);
-      el.removeEventListener('pointerup', up);
-      el.removeEventListener('pointercancel', up);
+    const begin = () => { this._dragging = true; el.classList.add('dragging'); };
+    const end = (commit) => {
       this._dragging = false;
       el.classList.remove('dragging');
       const t = this._dragTemp;
       this._dragTemp = null;
-      if (t != null) this._setNumber(this._config.entities.set_temperature, t);
+      if (commit && t != null) this._setNumber(this._config.entities.set_temperature, t);
+      if (!commit) {   // put back what the drag had drawn
+        for (const box of this._lastHtml.keys()) if (box.contains(el)) this._lastHtml.delete(box);
+      }
       this._render();
     };
-    el.addEventListener('pointermove', move);
-    el.addEventListener('pointerup', up);
-    el.addEventListener('pointercancel', up);
+    slideGesture(ev, el, { begin, apply, end });
   }
 
   // ── Click handling ─────────────────────────────────────────────────────────
